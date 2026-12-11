@@ -532,7 +532,7 @@ function render(data) {
   if(totalVenc>0)checkItems.push({text:'<strong>Justificación de importes vencidos o impagados</strong> <span>— Extracto bancario + explicación escrita del cliente</span>',priority:'high'});
   if(nHipotecas>0){checkItems.push({text:'<strong>Escritura de hipoteca o certificado de saldo pendiente</strong> <span>— Para confirmar importe y cuota actual</span>',priority:'high'});checkItems.push({text:'<strong>Recibo del último pago de la hipoteca</strong> <span>— Confirma que está al corriente</span>',priority:'med'});}
   let hayCancel=false;
-  for(const[,periodos]of Object.entries(data.titulares)){const pL=Object.keys(periodos).sort().reverse()[0];for(const r of periodos[pL]||[]){if(clasificar(r).cancelada){hayCancel=true;break;}}}
+  for(const[,periodos]of Object.entries(data.titulares)){const pL=Object.keys(periodos).sort().reverse()[0];for(const r of periodos[pL]||[]){if(!r.sinRiesgos&&clasificar(r).cancelada){hayCancel=true;break;}}}
   if(hayCancel){checkItems.push({text:'<strong>Nota simple del Registro de la Propiedad</strong> <span>— Para confirmar cancelación registral</span>',priority:'high'});checkItems.push({text:'<strong>Certificado de cancelación de hipoteca</strong> <span>— Emitido por el banco</span>',priority:'high'});}
   if(nPersonales>0)checkItems.push({text:'<strong>Contratos de préstamos personales / consumo</strong> <span>— Para cruzar importes con el CIRBE y confirmar cuotas</span>',priority:'med'});
   if(nTarjetas>0)checkItems.push({text:'<strong>Extractos de tarjetas de crédito</strong> <span>— Límite actual y saldo. Valorar cancelación</span>',priority:'med'});
