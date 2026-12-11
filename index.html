@@ -326,6 +326,9 @@ const FIELDS = {
   titular3:{nombre:'UF_CRM_1764923270930',dni:'UF_CRM_1764923331192'},
 };
 
+// Datos de clientes: no se guardan en el navegador. Borra lo que dejaron versiones anteriores
+try{localStorage.removeItem('_cirbeNombres');}catch(e){}
+
 let currentMode='bitrix', loadedTitulares=[], generatedContent='', generatedFilename='', manualClientCount=0;
 let BX24_DEAL_ID=null, BX24_READY=false;
 
@@ -427,7 +430,6 @@ async function loadFromBitrix(){
     const defs=[{label:'1ER TITULAR',...FIELDS.titular1},{label:'2DO TITULAR',...FIELDS.titular2},{label:'3ER TITULAR',...FIELDS.titular3}];
     for(const t of defs){const n=(deal[t.nombre]||'').trim();const d=(deal[t.dni]||'').trim();if(n||d)loadedTitulares.push({label:t.label,nombre:n,dni:d});}
     if(loadedTitulares.length===0) throw new Error('No se encontraron titulares. Verifica que los campos nombre/DNI estén rellenos.');
-    try{localStorage.setItem('_cirbeNombres',JSON.stringify(loadedTitulares.map(t=>({nombre:(t.nombre||'').trim(),dni:(t.dni||'').trim().toUpperCase()}))));}catch(e){}
     renderLoadedData(dealTitle,dealId);
   } catch(err){
     showErr('bitrixError','Error: '+err.message);
@@ -684,7 +686,6 @@ async function downloadAndAnalyze(identifier, proceso) {
     for (let i = 0; i < binary.length; i++) view[i] = binary.charCodeAt(i);
     const frame = document.getElementById('parserFrame');
     const nombres = (loadedTitulares||[]).map(t=>({nombre:(t.nombre||'').trim(), dni:(t.dni||'').trim().toUpperCase()}));
-    try { localStorage.setItem('_cirbeNombres', JSON.stringify(nombres)); } catch(e){}
     frame.contentWindow.postMessage({ type: 'LOAD_CIRBE', buffer: buffer, fileName: data.fileName, nombres: nombres }, PARSER_ORIGIN, [buffer]);
     status.textContent = '✓ Analizando ' + escapeHtml(data.fileName || identifier);
     filesDiv.style.display = 'none';
