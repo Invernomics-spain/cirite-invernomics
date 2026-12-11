@@ -286,6 +286,56 @@ const fmt = (miles) => miles>0 ? new Intl.NumberFormat('es-ES',{style:'currency'
 const fmtPer = p => { if(!p||p.length<6) return p; const m=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']; return `${m[parseInt(p.substring(4,6))-1]} ${p.substring(0,4)}`; };
 const escapeHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
+// Códigos del manual del BdE 1996.01 v16.3 (respuesta CIRITS)
+// Apartado 5.2.6 — incidencias del registro CI002
+const SIN_INFO='A0003';
+const INCIDENCIA={
+  A0001:'Existe alguna operación cuya cesión de datos está suspendida (art. 66 Ley 44/2002). Puede haber deuda que no se ve aquí.',
+  A0002:'Error en los datos de identificación comunicados por alguna entidad. La información puede estar incompleta.',
+  A0003:'Titular no declarado o sin información retornable.',
+  A0008:'Alguna operación puede no reflejar la situación real del riesgo: uno de sus titulares está en convenio de acreedores.'
+};
+// Apartado 5.2.2 — motivo de rechazo del registro A0002
+const RECHAZO={
+  3:'Hay errores en los datos de identificación del titular, o la petición está duplicada.',
+  4:'El nombre enviado no coincide con el que figura en la CIR. Revisar el nombre; si es correcto, hay que enviar justificante (DNI/NIF) al pedirlo de nuevo.',
+  5:'La petición contiene caracteres no válidos.'
+};
+// Apartado 5.2.1 — rechazo del fichero completo (campo 6 de la cabecera)
+const RECHAZO_FICHERO={
+  '0001':'Código de entidad no válido','0002':'Código de entidad no presentado por el remitente','0003':'Código de referencia no válido',
+  '0004':'Comunicación sin registros','0005':'Comunicación desordenada','0006':'Tipo de registro no válido',
+  '0007':'Encontrados caracteres no válidos','0008':'El texto de la declaración no coincide con el debido'
+};
+const txtIncidencia = c => INCIDENCIA[c] || `Incidencia con código no reconocido (${c||'vacío'}). Revisar el fichero original.`;
+const txtRechazo = c => RECHAZO[c] || `Motivo no reconocido (código ${c||'vacío'}). Revisar el fichero original.`;
+// Solo cuenta como "sin deudas" si el BdE lo dice expresamente; una lista vacía NO es "sin deudas"
+const estaLimpio = regs => !!regs && regs.length>0 && regs.every(r=>r.sinRiesgos);
+// Incidencias a avisar (todas salvo "titular no declarado", que es el caso limpio)
+const incidenciasDe = regs => [...new Set((regs||[]).filter(r=>!r.importes&&!r.sinRiesgos).flatMap(r=>r.incidencias.filter(c=>c!==SIN_INFO)))];
+const normNif = s => String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+const mismoNif = (nif,dni) => { const a=normNif(nif).replace(/^ES/,''), b=normNif(dni).replace(/^ES/,''); return !!a&&!!b&&(a===b||a.endsWith(b)||b.endsWith(a)); };
+
+// Deja solo los titulares de la negociación y apunta los que no vienen en el fichero
+function filtrarPorNegociacion(data, nombres){
+  const deal=(nombres||[]).filter(n=>normNif(n.dni));
+  if(!deal.length)return;
+  for(const grupo of [data.titulares,data.rechazos])
+    for(const nif of Object.keys(grupo))
+      if(!deal.some(n=>mismoNif(nif,n.dni)))delete grupo[nif];
+  const enFichero=[...Object.keys(data.titulares),...Object.keys(data.rechazos)];
+  data.faltan=deal.filter(n=>!enFichero.some(nif=>mismoNif(nif,n.dni))).map(n=>normNif(n.dni));
+}
+
+// Titulares de los que NO tenemos respuesta: rechazados por el BdE o ausentes del fichero
+function avisosSinRespuesta(data){
+  const av=[];
+  if(data.rechazoFichero)av.push({nif:'',titulo:'El Banco de España rechazó el fichero completo',texto:(RECHAZO_FICHERO[data.rechazoFichero]||'')+'. No hay respuesta para ningún titular.'});
+  for(const[nif,cod]of Object.entries(data.rechazos))if(!data.titulares[nif])av.push({nif,titulo:'Petición rechazada por el Banco de España',texto:txtRechazo(cod)});
+  for(const nif of data.faltan)av.push({nif,titulo:'No aparece en este fichero',texto:'Es titular de la negociación pero el fichero no trae datos suyos. Comprobar el DNI o pedir su CIRBE.'});
+  return av;
+}
+
 function clasificar(r) {
   const { tipoProd, plazo, garReal, cobReal, garPers, importes, solidario, naturaleza } = r;
   const disp  = importes.dispuesto  || 0;
@@ -350,11 +400,14 @@ function clasificar(r) {
 function parseCIRITS(buffer) {
   const text = new TextDecoder('iso-8859-1').decode(buffer);
   const lines = text.split(/\r\n|\r|\n/).filter(l => l.trim());
-  const result = { entidad:{}, titulares:{} };
+  const result = { entidad:{}, titulares:{}, rechazos:{}, faltan:[], rechazoFichero:'' };
   for (const line of lines) {
     const tipo = line.substring(0,5);
     if (tipo === 'AI000') {
       result.entidad = { codigo:line.substring(5,9).trim(), nombre:line.substring(9,59).trim() };
+      // Campo 6 (posición 77): 0020 = correcto; 0001-0008 = fichero rechazado
+      const cod=line.substring(77,81);
+      if(RECHAZO_FICHERO[cod])result.rechazoFichero=cod;
     } else if (tipo === 'CI001') {
       const titular=line.substring(9,20).trim(), periodo=line.substring(20,26).trim();
       const naturaleza=line.substring(26,29).trim(), solidario=line.substring(29,32).trim();
@@ -375,7 +428,15 @@ function parseCIRITS(buffer) {
       const titular=line.substring(9,20).trim(), periodo=line.substring(20,26).trim();
       if(!result.titulares[titular])result.titulares[titular]={};
       if(!result.titulares[titular][periodo])result.titulares[titular][periodo]=[];
-      result.titulares[titular][periodo].push({sinRiesgos:true});
+      // Hasta 10 códigos de incidencia de 5 caracteres a partir de la posición 26
+      const incidencias=[];
+      for(let i=0;i<10;i++){const c=line.substring(26+i*5,31+i*5).trim();if(c)incidencias.push(c);}
+      if(!incidencias.length)incidencias.push('');
+      result.titulares[titular][periodo].push({sinRiesgos:incidencias.every(c=>c===SIN_INFO),incidencias});
+    } else if (tipo === 'A0002') {
+      // Petición rechazada: NO significa que el titular no tenga deudas
+      const titular=line.substring(9,20).trim();
+      if(titular)result.rechazos[titular]=line.substring(133,134).trim();
     }
   }
   return result;
@@ -385,7 +446,18 @@ function render(data) {
   const cont = document.getElementById('results');
   cont.style.display = 'block';
 
-  const todosLimpios = Object.values(data.titulares).every(p => Object.values(p).every(regs => regs.every(r => r.sinRiesgos)));
+  const avisos = avisosSinRespuesta(data);
+  const hayTitulares = Object.keys(data.titulares).length>0;
+  const todosLimpios = hayTitulares && !avisos.length && Object.values(data.titulares).every(p => Object.values(p).every(estaLimpio));
+  const htmlAvisos = avisos.map(a=>{const nom=a.nif?getNombreByNIF(a.nif):'';return `<div class="alert err"><span class="alert-icon">⛔</span><div><strong>${a.nif?escapeHtml(a.nif)+(nom?' · '+escapeHtml(nom.toUpperCase()):'')+' — ':''}${a.titulo}</strong>${escapeHtml(a.texto)} <b>No se puede saber si tiene deudas.</b></div></div>`;}).join('');
+
+  if (!hayTitulares) {
+    window._data=null;
+    cont.innerHTML = `
+      ${htmlAvisos||`<div class="alert err"><span class="alert-icon">⛔</span><div><strong>No se ha podido leer ningún titular en este fichero</strong>Puede estar vacío o tener otro formato. <b>No significa que el cliente no tenga deudas.</b></div></div>`}
+      <div class="actions"><button class="btn" onclick="location.reload()">↩ Cargar otro fichero</button></div>`;
+    return;
+  }
 
   if (todosLimpios) {
     const nifs = Object.keys(data.titulares).join(', ');
@@ -409,9 +481,11 @@ function render(data) {
   for(const[titular,periodos]of Object.entries(data.titulares)){
     const pLast=Object.keys(periodos).sort().reverse()[0];
     let tDisp=0,tDispo=0,tVenc=0,tHip=0,tPers=0,tTar=0;
-    const sinR=(periodos[pLast]||[]).every(r=>r.sinRiesgos);
+    const sinR=estaLimpio(periodos[pLast]);
+    const incid=incidenciasDe(periodos[pLast]);
+    const conDatos=(periodos[pLast]||[]).some(r=>r.importes);
     for(const r of periodos[pLast]||[]){
-      if(r.sinRiesgos)continue;
+      if(!r.importes)continue;
       const cls=clasificar(r);
       if(cls.tipo==='solidario')continue;
       const venc=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);
@@ -423,7 +497,7 @@ function render(data) {
       else if(['personal','coche','garantia_real'].includes(cls.tipo)){nPersonales++;tPers++;}
       cls.docsPedir.forEach(d=>allDocs.add(d));
     }
-    titStats[titular]={disp:tDisp,dispo:tDispo,venc:tVenc,nHip:tHip,nPers:tPers,nTar:tTar,sinRiesgos:sinR};
+    titStats[titular]={disp:tDisp,dispo:tDispo,venc:tVenc,nHip:tHip,nPers:tPers,nTar:tTar,sinRiesgos:sinR,incid,conDatos};
   }
 
   let html='';
@@ -431,12 +505,12 @@ function render(data) {
 
   const _dbgN=window._nombres||[];
 
+  html+=htmlAvisos;
   html+=`<div class="tit-summary-grid">`;
-  let _titIdx=0;
   for(const[titular,st]of Object.entries(titStats)){
-    const nombre=getNombreByNIF(titular,_titIdx++);
+    const nombre=getNombreByNIF(titular);
     const sc=st.sinRiesgos?'g':st.venc>0?'r':'a';
-    const st2=st.sinRiesgos?'✓ Sin deudas':st.venc>0?'🚨 Con vencidos':'⚠ Activo';
+    const st2=st.sinRiesgos?'✓ Sin deudas':st.venc>0?'🚨 Con vencidos':st.conDatos?'⚠ Activo':'⚠ Revisar';
     html+=`<div class="tit-summary-card">
       <div class="tsc-header">
         <div class="tsc-nif">${titular}</div>
@@ -446,6 +520,8 @@ function render(data) {
       <div class="tsc-kpis">`;
     if(st.sinRiesgos){
       html+=`<div class="tsc-kpi"><div class="tsc-kpi-val g">—</div><div class="tsc-kpi-lbl">Sin riesgos</div></div>`;
+    } else if(!st.conDatos){
+      html+=`<div class="tsc-kpi"><div class="tsc-kpi-val a">?</div><div class="tsc-kpi-lbl">Sin datos claros</div></div>`;
     } else {
       html+=`<div class="tsc-kpi"><div class="tsc-kpi-val ${st.venc>0?'r':st.disp>0?'a':'g'}" style="font-size:${st.disp>9999?'13px':'16px'}">${st.disp>0?fmt(st.disp):'—'}</div><div class="tsc-kpi-lbl">Deuda activa</div></div>`;
       html+=`<div class="tsc-kpi"><div class="tsc-kpi-val ${st.venc>0?'r':'g'}" style="font-size:${st.venc>9999?'13px':'16px'}">${st.venc>0?fmt(st.venc):'Ninguno'}</div><div class="tsc-kpi-lbl">Vencidos</div></div>`;
@@ -457,33 +533,35 @@ function render(data) {
   }
   html+=`</div>`;
 
+  for(const[titular,st]of Object.entries(titStats))for(const c of st.incid)html+=`<div class="alert warn"><span class="alert-icon">⚠️</span><div><strong>${escapeHtml(titular)} — aviso del Banco de España</strong>${escapeHtml(txtIncidencia(c))}</div></div>`;
   if(totalVenc>0) html+=`<div class="alert err"><span class="alert-icon">🚨</span><div><strong>Importes vencidos — requiere acción inmediata</strong>Se detectan ${fmt(totalVenc)} en pagos vencidos o impagados. Solicitar aclaración antes de presentar a ningún banco.</div></div>`;
   if(nHipotecas>0) html+=`<div class="alert info"><span class="alert-icon">🏠</span><div><strong>${nHipotecas} hipoteca${nHipotecas>1?'s':''} detectada${nHipotecas>1?'s':''}</strong>Verificar si la mantiene (vivienda/inversión) o fue cancelada recientemente. En caso de cancelación, pedir nota simple y certificado del banco.</div></div>`;
   if(nTarjetas>0) html+=`<div class="alert warn"><span class="alert-icon">💳</span><div><strong>Tarjetas / líneas de crédito abiertas</strong>El dato del CIRBE puede estar desfasado respecto al saldo real. Solicitar extracto actualizado al cliente para justificar la situación actual antes de presentar la operación.</div></div>`;
   html+=`<div class="alert info" style="background:rgba(30,45,74,.3);border-color:var(--border);color:var(--text2)"><span class="alert-icon">ℹ️</span><div>El CIRBE es un informe <strong style="color:var(--text)">agregado</strong> — puede agrupar varios préstamos en una sola línea. La clasificación de producto es orientativa.</div></div>`;
 
   html+=`<div class="sec"><div class="sec-title">Detalle por titular</div>`;
-  let _detIdx=0;
   for(const[titular,periodos]of Object.entries(data.titulares)){
     const periods=Object.keys(periodos).sort();
     const pLast=[...periods].reverse()[0];
     const regsLast=periodos[pLast]||[];
-    const sinRiesgos=regsLast.every(r=>r.sinRiesgos);
+    const sinRiesgos=estaLimpio(regsLast);
+    const conDatos=regsLast.some(r=>r.importes);
     let totalTitDisp=0,totalTitVenc=0;
-    for(const r of regsLast){if(r.sinRiesgos)continue;const _c=clasificar(r);if(_c.tipo==='solidario')continue;totalTitDisp+=r.importes.dispuesto||0;totalTitVenc+=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);}
+    for(const r of regsLast){if(!r.importes)continue;const _c=clasificar(r);if(_c.tipo==='solidario')continue;totalTitDisp+=r.importes.dispuesto||0;totalTitVenc+=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);}
     const badgeClass=sinRiesgos?'tb-ok':totalTitVenc>0?'tb-err':'tb-warn';
-    const badgeText=sinRiesgos?'✓ Sin deudas':totalTitVenc>0?'🚨 Con vencidos':'⚠ Activo';
-    const titNom=getNombreByNIF(titular,_detIdx++);
+    const badgeText=sinRiesgos?'✓ Sin deudas':totalTitVenc>0?'🚨 Con vencidos':conDatos?'⚠ Activo':'⚠ Revisar';
+    const titNom=getNombreByNIF(titular);
     html+=`<div class="titular-box"><div class="titular-header"><span class="titular-nif">${titular}</span>${titNom?`<span class="tit-nombre">${escapeHtml(titNom.toUpperCase())}</span>`:''}<span style="font-size:12px;color:var(--text2);font-family:var(--mono)">Datos a ${fmtPer(pLast)}</span>${totalTitDisp>0?`<span class="titular-total" style="color:${totalTitVenc>0?'var(--red)':'var(--amber)'}">${fmt(totalTitDisp)}</span>`:''}<span class="titular-badge ${badgeClass}">${badgeText}</span></div>`;
     if(periods.length>1){html+=`<div class="period-tabs">`;for(const p of [...periods].reverse())html+=`<div class="ptab${p===pLast?' active':''}" onclick="switchPeriod('${titular}','${p}')" data-t="${titular}" data-p="${p}">${fmtPer(p)}</div>`;html+=`</div>`;}
     for(const period of periods){
       const regs=periodos[period];const isV=period===pLast;
       html+=`<div class="period-content${isV?' visible':''}" id="pc_${titular}_${period}">`;
-      if(regs.every(r=>r.sinRiesgos)){html+=`<div class="no-risk">✅ Sin riesgos declarados en CIRBE para este período</div>`;}
+      for(const c of incidenciasDe(regs))html+=`<div class="alert warn"><span class="alert-icon">⚠️</span><div><strong>Aviso del Banco de España</strong>${escapeHtml(txtIncidencia(c))}</div></div>`;
+      if(estaLimpio(regs)){html+=`<div class="no-risk">✅ Sin riesgos declarados en CIRBE para este período</div>`;}
       else{
         html+=`<div class="prod-grid">`;
         for(const r of regs){
-          if(r.sinRiesgos)continue;
+          if(!r.importes)continue;
           const cls=clasificar(r);
           const venc=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);
           const disp=r.importes.dispuesto||0,dispo=r.importes.disponible||0,total=disp+dispo;
@@ -532,7 +610,7 @@ function render(data) {
   if(totalVenc>0)checkItems.push({text:'<strong>Justificación de importes vencidos o impagados</strong> <span>— Extracto bancario + explicación escrita del cliente</span>',priority:'high'});
   if(nHipotecas>0){checkItems.push({text:'<strong>Escritura de hipoteca o certificado de saldo pendiente</strong> <span>— Para confirmar importe y cuota actual</span>',priority:'high'});checkItems.push({text:'<strong>Recibo del último pago de la hipoteca</strong> <span>— Confirma que está al corriente</span>',priority:'med'});}
   let hayCancel=false;
-  for(const[,periodos]of Object.entries(data.titulares)){const pL=Object.keys(periodos).sort().reverse()[0];for(const r of periodos[pL]||[]){if(!r.sinRiesgos&&clasificar(r).cancelada){hayCancel=true;break;}}}
+  for(const[,periodos]of Object.entries(data.titulares)){const pL=Object.keys(periodos).sort().reverse()[0];for(const r of periodos[pL]||[]){if(r.importes&&clasificar(r).cancelada){hayCancel=true;break;}}}
   if(hayCancel){checkItems.push({text:'<strong>Nota simple del Registro de la Propiedad</strong> <span>— Para confirmar cancelación registral</span>',priority:'high'});checkItems.push({text:'<strong>Certificado de cancelación de hipoteca</strong> <span>— Emitido por el banco</span>',priority:'high'});}
   if(nPersonales>0)checkItems.push({text:'<strong>Contratos de préstamos personales / consumo</strong> <span>— Para cruzar importes con el CIRBE y confirmar cuotas</span>',priority:'med'});
   if(nTarjetas>0)checkItems.push({text:'<strong>Extractos de tarjetas de crédito</strong> <span>— Límite actual y saldo. Valorar cancelación</span>',priority:'med'});
@@ -567,14 +645,17 @@ function toggleCheck(i){
 function copiarResumen(){
   const d=window._data;if(!d)return;
   let txt=`=== ANÁLISIS CIRBE — INVERNOMICS ===\nFecha análisis: ${new Date().toLocaleDateString('es-ES')}\nEntidad: ${d.entidad.nombre}\n\n`;
+  for(const a of avisosSinRespuesta(d))txt+=`⛔ ${a.nif?a.nif+' — ':''}${a.titulo}\n   ${a.texto} No se puede saber si tiene deudas.\n\n`;
   for(const[titular,periodos]of Object.entries(d.titulares)){
     const pLast=Object.keys(periodos).sort().reverse()[0];
     const regs=periodos[pLast]||[];
     txt+=`━━━ TITULAR: ${titular} (datos a ${fmtPer(pLast)}) ━━━\n`;
-    if(regs.every(r=>r.sinRiesgos)){txt+=`  ✅ Sin deudas en CIRBE\n\n`;continue;}
+    if(estaLimpio(regs)){txt+=`  ✅ Sin deudas en CIRBE\n\n`;continue;}
+    for(const c of incidenciasDe(regs))txt+=`  ⚠ AVISO BdE: ${txtIncidencia(c)}\n\n`;
+    if(!regs.some(r=>r.importes))continue;
     let totalTit=0;
     for(const r of regs){
-      if(r.sinRiesgos)continue;
+      if(!r.importes)continue;
       const cls=clasificar(r);
       const venc=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);
       const disp=r.importes.dispuesto||0,dispo=r.importes.disponible||0;
@@ -665,7 +746,8 @@ function process(file){
   r.readAsArrayBuffer(file);
 }
 
-function getNombreByNIF(nif, fallbackIdx){
+// Solo por DNI: si no coincide, mejor sin nombre que con el de otra persona
+function getNombreByNIF(nif){
   let lista=window._nombres||[];
   if(!lista.length){
     try{const s=localStorage.getItem('_cirbeNombres');if(s)lista=JSON.parse(s)||[];}catch(e){}
@@ -673,11 +755,9 @@ function getNombreByNIF(nif, fallbackIdx){
   if(!lista.length){console.warn('[CIRBE] getNombreByNIF: lista vacía para',nif);return '';}
   const base=nif.replace(/^ES/,'').toUpperCase();
   for(const t of lista){
-    const d=(t.dni||'').replace(/^ES/,'').toUpperCase();
-    if(d&&(d===base||d===nif.toUpperCase())){console.log('[CIRBE] match NIF',nif,'→',t.nombre);return t.nombre||'';}
+    if(mismoNif(nif,t.dni)){console.log('[CIRBE] match NIF',nif,'→',t.nombre);return t.nombre||'';}
   }
   console.warn('[CIRBE] sin match NIF',nif,'base='+base,'lista=',JSON.stringify(lista.map(t=>t.dni)));
-  if(fallbackIdx!=null&&lista[fallbackIdx])return(lista[fallbackIdx].nombre||'').trim();
   return '';
 }
 
@@ -695,13 +775,7 @@ window.addEventListener('message',function(e){
     else{console.warn('[CIRBE] nombres no recibidos en mensaje',e.data);}
     try{
       const data=parseCIRITS(e.data.buffer);
-      const dealDnis=(window._nombres||[]).map(n=>(n.dni||'').trim().toUpperCase()).filter(d=>d);
-      if(dealDnis.length>0){
-        for(const nif of Object.keys(data.titulares)){
-          const match=dealDnis.some(d=>nif===d||nif==='ES'+d||nif.endsWith(d)||d.endsWith(nif));
-          if(!match)delete data.titulares[nif];
-        }
-      }
+      filtrarPorNegociacion(data,window._nombres);
       render(data);
       dz.style.display='none';
     }catch(err){
