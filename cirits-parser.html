@@ -275,6 +275,18 @@ const GAR_PERS={G01:'Aval AAPP',G10:'Aval particular/empresa',G22:'Aval CESCE',G
 const COBERTURA={E14:'Cobertura total',E15:'Cobertura parcial'};
 const SOLIDARIO={T33:'Riesgo solidario',T34:'Riesgo colectivo'};
 const SITUACION={I16:'Reestructurado RDL 6/2012',I17:'Refinanciado',I18:'Convenio acreedores',I19:'Incumplimiento 90 días–4 años',I20:'Incumplimiento > 4 años',I21:'En suspenso'};
+// Situación de la operación (apartado 7.18), de más a menos grave. Avisa aunque no haya importe vencido
+const AVISO_SITUACION={
+  I20:{grave:true,etiqueta:'🚨 Con incumplimiento',titulo:'Incumplimiento de más de cuatro años'},
+  I19:{grave:true,etiqueta:'🚨 Con incumplimiento',titulo:'Incumplimiento de entre 90 días y cuatro años'},
+  I21:{grave:true,etiqueta:'🚨 En suspenso',titulo:'Operación en suspenso'},
+  I18:{grave:true,etiqueta:'🚨 Convenio de acreedores',titulo:'Operación incluida en un convenio de acreedores'},
+  I17:{grave:false,etiqueta:'⚠ Refinanciado',titulo:'Operación refinanciada o reestructurada'},
+  I16:{grave:false,etiqueta:'⚠ Reestructurado',titulo:'Operación reestructurada (Real Decreto-Ley 6/2012)'}
+};
+const avisoSituacion = c => AVISO_SITUACION[c] || {grave:false,etiqueta:'⚠ Revisar situación',titulo:`Situación con código no reconocido (${c})`};
+const ordenSituacion = c => { const i=Object.keys(AVISO_SITUACION).indexOf(c); return i<0?99:i; };
+const ordenarSituaciones = lista => [...new Set(lista)].sort((a,b)=>ordenSituacion(a)-ordenSituacion(b));
 const NATURALEZA={T11:'Titular directo',T19:'Garante / avalista',T22:'Compromiso de firma'};
 const TIPO_PROD={V32:'Crédito financiero',V55:'Aval financiero',V63:'Aval no financiero',V68:'Depósito',V74:'Derivado'};
 
@@ -311,7 +323,17 @@ const estaLimpio = regs => !!regs && regs.length>0 && regs.every(r=>r.sinRiesgos
 const incidenciasDe = regs => [...new Set((regs||[]).filter(r=>!r.importes&&!r.sinRiesgos).flatMap(r=>r.incidencias.filter(c=>c!==SIN_INFO)))];
 const conDatosDe = regs => (regs||[]).some(r=>r.importes);
 // Etiqueta del titular, igual en la tarjeta de resumen y en el detalle
-const estadoTitular = e => e.sinRiesgos?['g','✓ Sin deudas']:e.venc>0?['r','🚨 Con vencidos']:e.avalVenc>0?['r','🚨 Aval con impagos']:!e.conDatos?['a','⚠ Revisar']:e.soloAval?['a','🛡️ Avalista']:['a','⚠ Activo'];
+function estadoTitular(e){
+  if(e.sinRiesgos)return ['g','✓ Sin deudas'];
+  if(e.venc>0)return ['r','🚨 Con vencidos'];
+  const sit=e.sit.length?avisoSituacion(e.sit[0]):null;
+  if(sit&&sit.grave)return ['r',sit.etiqueta];
+  if(e.avalVenc>0)return ['r','🚨 Aval con impagos'];
+  if(e.sitAval.some(c=>avisoSituacion(c).grave))return ['r','🚨 Aval con incidencias'];
+  if(!e.conDatos)return ['a','⚠ Revisar'];
+  if(sit)return ['a',sit.etiqueta];
+  return ['a',e.soloAval?'🛡️ Avalista':'⚠ Activo'];
+}
 const normNif = s => String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const mismoNif = (nif,dni) => { const a=normNif(nif).replace(/^ES/,''), b=normNif(dni).replace(/^ES/,''); return !!a&&!!b&&(a===b||a.endsWith(b)||b.endsWith(a)); };
 
@@ -490,6 +512,7 @@ function render(data) {
   for(const[titular,periodos]of Object.entries(data.titulares)){
     const pLast=Object.keys(periodos).sort().reverse()[0];
     let tDisp=0,tDispo=0,tVenc=0,tHip=0,tPers=0,tTar=0,tAval=0,tAvalVenc=0,tSol=0,tSolVenc=0,soloAval=conDatosDe(periodos[pLast]);
+    const sit=[],sitAval=[];
     const sinR=estaLimpio(periodos[pLast]);
     const incid=incidenciasDe(periodos[pLast]);
     const conDatos=conDatosDe(periodos[pLast]);
@@ -500,6 +523,7 @@ function render(data) {
       tAval+=r.importes.avalado; tAvalVenc+=r.importes.avaladoVencido;
       totalAval+=r.importes.avalado; totalAvalVenc+=r.importes.avaladoVencido;
       if(cls.tipo!=='garante')soloAval=false;
+      if(r.situacion)(cls.tipo==='garante'?sitAval:sit).push(r.situacion);
       // Los vencidos cuentan siempre, también los de deuda compartida: el banco los verá igual
       const venc=r.importes.dispuestoVencido||0;
       tVenc+=venc; totalVenc+=venc;
@@ -513,7 +537,7 @@ function render(data) {
       else if(['personal','coche','garantia_real'].includes(cls.tipo)){nPersonales++;tPers++;}
       cls.docsPedir.forEach(d=>allDocs.add(d));
     }
-    titStats[titular]={disp:tDisp,dispo:tDispo,venc:tVenc,nHip:tHip,nPers:tPers,nTar:tTar,sinRiesgos:sinR,incid,conDatos,aval:tAval,avalVenc:tAvalVenc,soloAval,sol:tSol,solVenc:tSolVenc};
+    titStats[titular]={disp:tDisp,dispo:tDispo,venc:tVenc,nHip:tHip,nPers:tPers,nTar:tTar,sinRiesgos:sinR,incid,conDatos,aval:tAval,avalVenc:tAvalVenc,soloAval,sol:tSol,solVenc:tSolVenc,sit:ordenarSituaciones(sit),sitAval:ordenarSituaciones(sitAval)};
   }
 
   let html='';
@@ -553,6 +577,15 @@ function render(data) {
 
   for(const[titular,st]of Object.entries(titStats))for(const c of st.incid)html+=`<div class="alert warn"><span class="alert-icon">⚠️</span><div><strong>${escapeHtml(titular)} — aviso del Banco de España</strong>${escapeHtml(txtIncidencia(c))}</div></div>`;
   if(totalVenc>0) html+=`<div class="alert err"><span class="alert-icon">🚨</span><div><strong>Importes vencidos — requiere acción inmediata</strong>Se detectan ${fmt(totalVenc)} en pagos vencidos o impagados. Solicitar aclaración antes de presentar a ningún banco.</div></div>`;
+  let haySitGrave=false,haySitLeve=false;
+  for(const[titular,st]of Object.entries(titStats)){
+    const nom=getNombreByNIF(titular);
+    for(const[c,esAval]of [...st.sit.map(c=>[c,false]),...st.sitAval.map(c=>[c,true])]){
+      const a=avisoSituacion(c);
+      if(a.grave)haySitGrave=true;else haySitLeve=true;
+      html+=`<div class="alert ${a.grave?'err':'warn'}"><span class="alert-icon">${a.grave?'🚨':'⚠️'}</span><div><strong>${escapeHtml(titular)}${nom?' · '+escapeHtml(nom.toUpperCase()):''} — ${escapeHtml(a.titulo)}${esAval?' (en una deuda que avala)':''}</strong>Marcado así en el CIRBE. Es una señal de alerta, haya o no importes vencidos. Pedir explicación y justificantes antes de presentar la operación a ningún banco.</div></div>`;
+    }
+  }
   if(totalSol>0) html+=`<div class="alert warn"><span class="alert-icon">🤝</span><div><strong>Deuda compartida con otras personas: ${fmt(totalSol)}</strong>No está sumada a la deuda activa. Confirmar con el contrato si el cliente es titular o avalista, porque cambia cómo lo computa el banco.</div></div>`;
   if(totalAval>0) html+=`<div class="alert ${totalAvalVenc>0?'err':'warn'}"><span class="alert-icon">🛡️</span><div><strong>Avala deuda de otras personas: ${fmt(totalAval)}${totalAvalVenc>0?` — con ${fmt(totalAvalVenc)} vencidos`:''}</strong>No es deuda propia, pero responde de ella si el titular principal no paga y el banco puede tenerlo en cuenta. Pedir el contrato y un justificante de que está al corriente.</div></div>`;
   if(nHipotecas>0) html+=`<div class="alert info"><span class="alert-icon">🏠</span><div><strong>${nHipotecas} hipoteca${nHipotecas>1?'s':''} detectada${nHipotecas>1?'s':''}</strong>Verificar si la mantiene (vivienda/inversión) o fue cancelada recientemente. En caso de cancelación, pedir nota simple y certificado del banco.</div></div>`;
@@ -635,6 +668,8 @@ function render(data) {
   for(const[,periodos]of Object.entries(data.titulares)){const pL=Object.keys(periodos).sort().reverse()[0];for(const r of periodos[pL]||[]){if(r.importes&&clasificar(r).cancelada){hayCancel=true;break;}}}
   if(hayCancel){checkItems.push({text:'<strong>Nota simple del Registro de la Propiedad</strong> <span>— Para confirmar cancelación registral</span>',priority:'high'});checkItems.push({text:'<strong>Certificado de cancelación de hipoteca</strong> <span>— Emitido por el banco</span>',priority:'high'});}
   if(nPersonales>0)checkItems.push({text:'<strong>Contratos de préstamos personales / consumo</strong> <span>— Para cruzar importes con el CIRBE y confirmar cuotas</span>',priority:'med'});
+  if(haySitGrave)checkItems.push({text:'<strong>Justificante de la situación del incumplimiento, suspenso o convenio</strong> <span>— Certificado del banco con el estado actual de la deuda</span>',priority:'high'});
+  if(haySitLeve)checkItems.push({text:'<strong>Contrato de la refinanciación o reestructuración</strong> <span>— Y recibos que acrediten que está al corriente desde entonces</span>',priority:'high'});
   if(totalSol>0)checkItems.push({text:'<strong>Contrato de la deuda compartida</strong> <span>— Para confirmar si el cliente es titular o avalista</span>',priority:'high'});
   if(totalAval>0)checkItems.push({text:'<strong>Contrato del préstamo avalado y justificante de que está al corriente</strong> <span>— Para acreditar que responde como avalista y que no hay impagos</span>',priority:'high'});
   if(nTarjetas>0)checkItems.push({text:'<strong>Extractos de tarjetas de crédito</strong> <span>— Límite actual y saldo. Valorar cancelación</span>',priority:'med'});
