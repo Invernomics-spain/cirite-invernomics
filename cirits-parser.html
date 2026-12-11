@@ -265,15 +265,11 @@ main{max-width:940px;margin:0 auto;padding:28px 24px;}
 </main>
 
 <script>
+// Plazo residual: lista de valores del manual del BdE 1996.01 v16.3, apartado 7.14
 const PLAZO = {
-  L01:'< 3 meses', L02:'3–6 meses', L03:'6–12 meses',
-  L04:'1–2 años', L05:'2–3 años', L06:'3–5 años',
-  L07:'5–10 años', L08:'10–15 años', L09:'15–20 años',
-  L10:'> 20 años', L11:'Plazo indeterminado'
+  L06:'Más de 5 años', L07:'Vencimiento indeterminado', L08:'Hasta 3 meses',
+  L09:'Más de 3 meses y hasta 1 año', L10:'Más de 1 año y hasta 5 años', ZZZ:'No aplicable'
 };
-const PLAZO_CORTO=['L01','L02','L03','L04','L05'];
-const PLAZO_MEDIO=['L06','L07'];
-const PLAZO_LARGO=['L08','L09','L10','L11'];
 const GAR_REAL={G13:'Garantía pignoraticia',G19:'Sin garantía real',G20:'Hipoteca inmobiliaria',G21:'Otra garantía real'};
 const GAR_PERS={G01:'Aval AAPP',G10:'Aval particular/empresa',G22:'Aval CESCE',G33:'Aval entidad CIR'};
 const COBERTURA={E14:'Cobertura total',E15:'Cobertura parcial'};
@@ -696,7 +692,7 @@ function copiarResumen(){
       else txt+=`\n     Pendiente: ${fmt(disp)}`;
       if((avalado>0||avaladoDisponible>0)&&disp>0)txt+=`  |  Pendiente propio: ${fmt(disp)}`;
       if(dispo>0)txt+=`  |  Disponible: ${fmt(dispo)}  |  Límite: ${fmt(disp+dispo)}`;
-      txt+=`  |  Plazo CIRBE: ${PLAZO[r.plazo]||r.plazo}`;
+      txt+=`  |  Plazo CIRBE: ${PLAZO[r.plazo]||`código no reconocido (${r.plazo||'vacío'})`}`;
       if(r.garReal!=='G19')txt+=`  |  ${GAR_REAL[r.garReal]||r.garReal}`;
       if(venc>0)txt+=`\n     ⚠ VENCIDO: ${fmt(venc)}`;
       if(avaladoVencido>0)txt+=`\n     ⚠ VENCIDO EN LA DEUDA AVALADA: ${fmt(avaladoVencido)}`;
