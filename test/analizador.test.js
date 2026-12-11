@@ -13,12 +13,12 @@ const a2=(n,e)=>'A0002E331'+('ES'+n).padEnd(11)+''.padEnd(11)+'PRUEBA'.padEnd(60
 const ai=(c='0020')=>('AI000E331'+'ENTIDAD DE PRUEBA'.padEnd(50)+''.padEnd(6)+''.padEnd(12)+c);
 function run(lines,{deal=[A,B],head=ai()}={}){
   const els={};const el=id=>els[id]??={style:{},classList:{add(){},remove(){},toggle(){}},addEventListener(){},innerHTML:''};
-  const L={};let alerta=null,copia='';const w={addEventListener:(t,f)=>L[t]=f};w.parent=w;
+  const L={},consola=[],guardado=[],borrado=[];let alerta=null,copia='';const anota=(...x)=>consola.push(x.map(v=>typeof v==='string'?v:JSON.stringify(v)).join(' '));const w={addEventListener:(t,f)=>L[t]=f};w.parent=w;
   const nav={clipboard:{writeText:t=>{copia=t;return{then(){return{catch(){}}}}}}};
-  const copiar=new Function('window','document','alert','localStorage','console','location','navigator',src+'\n;return copiarResumen')(w,{getElementById:el,querySelector:()=>null,querySelectorAll:()=>[]},m=>alerta=m,{getItem:()=>null},{log(){},warn(){}},{},nav);
+  const copiar=new Function('window','document','alert','localStorage','console','location','navigator',src+'\n;return copiarResumen')(w,{getElementById:el,querySelector:()=>null,querySelectorAll:()=>[]},m=>alerta=m,{getItem:()=>null,setItem:(k,v)=>guardado.push(k+'='+v),removeItem:k=>borrado.push(k)},{log:anota,warn:anota,error:anota,info:anota,debug:anota},{},nav);
   const N={[A]:'ANA PRUEBA',[B]:'LUIS PRUEBA'};
   L.message({source:w,data:{type:'LOAD_CIRBE',nombres:deal.map(d=>({nombre:N[d.replace(/\W/g,'')]||'',dni:d})),buffer:new TextEncoder().encode([head.padEnd(1000),...lines.map(l=>l.padEnd(1000))].join('\r\n')).buffer}});
-  copiar();return{t:(els.results||{}).innerHTML||'',alerta,copia};
+  copiar();return{t:(els.results||{}).innerHTML||'',alerta,copia,consola,guardado,borrado};
 }
 const PERFIL=/Perfil limpio/,SIN=/Sin deudas/;
 const t=(nombre,f)=>test(nombre,f);
@@ -80,3 +80,10 @@ t('SIT de un titular no marca al otro',()=>{const r=sinError(run([av(A,{nat:'T11
 t('SIT antigua ya resuelta no avisa arriba',()=>{const r=sinError(run([av(A,{nat:'T11',disp:30,sit:'I19',per:Q}),av(A,{nat:'T11',disp:20})],{deal:[A]}));assert.equal(etiqueta(r),'⚠ Activo');assert(!/alert err/.test(arriba(r)))});
 t('SIT ninguna (ZZZ): sin avisos nuevos',()=>{const r=sinError(run([av(A,{nat:'T11',disp:30})],{deal:[A]}));assert.equal(etiqueta(r),'⚠ Activo');assert(!/Marcado así en el CIRBE/.test(r.t))});
 
+// Protección de datos: nada de clientes en la consola ni guardado en el navegador
+for(const [caso,deal] of [['titular de la negociación',[A]],['DNI que no coincide',[Z]],['sin lista de nombres',[]]])
+t('DAT consola y almacenamiento vacíos: '+caso,()=>{const r=run([av(A,{nat:'T11',disp:30,venc:5}),ci2(B)],{deal});assert.deepEqual(r.consola,[]);assert.deepEqual(r.guardado,[])});
+t('DAT borra lo que guardaron versiones anteriores',()=>{assert(run([ci2(A)],{deal:[A]}).borrado.includes('_cirbeNombres'))});
+t('DAT el nombre sigue saliendo por DNI',()=>{const r=run([av(A,{nat:'T11',disp:30})],{deal:[A,B]});assert(/ANA PRUEBA/.test(r.t)&&!/LUIS PRUEBA/.test(r.t.split('ES'+A)[1].split('tsc-badge')[0]))});
+for(const pagina of ['index.html','cirits-parser.html'])
+t('DAT '+pagina+' no guarda datos en el navegador',()=>{const c=fs.readFileSync(path.join(__dirname,'..',pagina),'utf8');assert(!/(localStorage|sessionStorage)\s*\.\s*setItem|document\.cookie\s*=/.test(c))});

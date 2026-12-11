@@ -543,8 +543,6 @@ function render(data) {
   let html='';
   html+=`<div class="entity-bar"><span>Entidad: <strong>${data.entidad.codigo}</strong></span><span class="sep">·</span><span><strong>${data.entidad.nombre}</strong></span><span class="sep">·</span><span>Titulares: <strong>${Object.keys(data.titulares).length}</strong></span></div>`;
 
-  const _dbgN=window._nombres||[];
-
   html+=htmlAvisos;
   html+=`<div class="tit-summary-grid">`;
   for(const[titular,st]of Object.entries(titStats)){
@@ -788,6 +786,9 @@ function generarPDF(){
   setTimeout(()=>{document.title=titleOrig;},1000);
 }
 
+// Datos de clientes: ni en la consola ni guardados en el navegador. Borra lo que dejaron versiones anteriores
+try{localStorage.removeItem('_cirbeNombres');}catch(e){}
+
 const dz=document.getElementById('dropZone');
 const fi=document.getElementById('fileInput');
 dz.addEventListener('click',()=>fi.click());
@@ -815,17 +816,8 @@ function process(file){
 
 // Solo por DNI: si no coincide, mejor sin nombre que con el de otra persona
 function getNombreByNIF(nif){
-  let lista=window._nombres||[];
-  if(!lista.length){
-    try{const s=localStorage.getItem('_cirbeNombres');if(s)lista=JSON.parse(s)||[];}catch(e){}
-  }
-  if(!lista.length){console.warn('[CIRBE] getNombreByNIF: lista vacía para',nif);return '';}
-  const base=nif.replace(/^ES/,'').toUpperCase();
-  for(const t of lista){
-    if(mismoNif(nif,t.dni)){console.log('[CIRBE] match NIF',nif,'→',t.nombre);return t.nombre||'';}
-  }
-  console.warn('[CIRBE] sin match NIF',nif,'base='+base,'lista=',JSON.stringify(lista.map(t=>t.dni)));
-  return '';
+  const t=(window._nombres||[]).find(t=>mismoNif(nif,t.dni));
+  return t?t.nombre||'':'';
 }
 
 window.addEventListener('message',function(e){
@@ -833,13 +825,11 @@ window.addEventListener('message',function(e){
   if(e.source!==window.parent)return;
   if(e.data&&e.data.type==='SET_NOMBRES'&&Array.isArray(e.data.nombres)){
     window._nombres=e.data.nombres;
-    console.log('[CIRBE] SET_NOMBRES:',JSON.stringify(window._nombres));
     if(window._pendingRender){render(window._pendingRender);window._pendingRender=null;dz.style.display='none';}
     return;
   }
   if(e.data&&e.data.type==='LOAD_CIRBE'&&e.data.buffer){
-    if(Array.isArray(e.data.nombres)){window._nombres=e.data.nombres;console.log('[CIRBE] nombres recibidos:',JSON.stringify(window._nombres));}
-    else{console.warn('[CIRBE] nombres no recibidos en mensaje',e.data);}
+    if(Array.isArray(e.data.nombres))window._nombres=e.data.nombres;
     try{
       const data=parseCIRITS(e.data.buffer);
       filtrarPorNegociacion(data,window._nombres);
