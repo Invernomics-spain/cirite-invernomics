@@ -313,6 +313,9 @@ const txtRechazo = c => RECHAZO[c] || `Motivo no reconocido (código ${c||'vací
 const estaLimpio = regs => !!regs && regs.length>0 && regs.every(r=>r.sinRiesgos);
 // Incidencias a avisar (todas salvo "titular no declarado", que es el caso limpio)
 const incidenciasDe = regs => [...new Set((regs||[]).filter(r=>!r.importes&&!r.sinRiesgos).flatMap(r=>r.incidencias.filter(c=>c!==SIN_INFO)))];
+const conDatosDe = regs => (regs||[]).some(r=>r.importes);
+// Etiqueta del titular, igual en la tarjeta de resumen y en el detalle
+const estadoTitular = e => e.sinRiesgos?['g','✓ Sin deudas']:e.venc>0?['r','🚨 Con vencidos']:e.avalVenc>0?['r','🚨 Aval con impagos']:!e.conDatos?['a','⚠ Revisar']:e.soloAval?['a','🛡️ Avalista']:['a','⚠ Activo'];
 const normNif = s => String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const mismoNif = (nif,dni) => { const a=normNif(nif).replace(/^ES/,''), b=normNif(dni).replace(/^ES/,''); return !!a&&!!b&&(a===b||a.endsWith(b)||b.endsWith(a)); };
 
@@ -347,6 +350,14 @@ function clasificar(r) {
     nombre:'Riesgo como avalista / garante',
     pista:'El cliente figura como garante o avalista, NO como deudor principal. Computa en CIRBE pero no es su deuda directa.',
     docsPedir:['Contrato donde consta como avalista','Acreditar que el titular principal está al corriente de pago']
+  };
+
+  // Sin deuda propia pero con importe indirecto (p. ej. T22, compromiso de firma en efectos): no es un préstamo cancelado
+  if (naturaleza === 'T22' || (total === 0 && ((importes.avalado||0) + (importes.avaladoDisponible||0)) > 0)) return {
+    icon:'🛡️', tipo:'garante', color:'purple',
+    nombre: naturaleza === 'T22' ? 'Compromiso de firma en efectos' : 'Riesgo indirecto',
+    pista:'El cliente responde de una deuda de otra persona o empresa. No es su deuda directa.',
+    docsPedir:['Contrato o documento donde consta el compromiso','Acreditar que el titular principal está al corriente de pago']
   };
 
   if (tipoProd === 'V55') return { icon:'🛡️', tipo:'aval', color:'purple', nombre:'Aval financiero prestado', pista:'El cliente ha prestado un aval financiero. Computa como riesgo pero no es deuda directa suya.', docsPedir:['Contrato de aval'] };
@@ -418,9 +429,11 @@ function parseCIRITS(buffer) {
       // Campo 15: Situación (posiciones 63-65). Valores: I16-I21 o ZZZ (no aplicable)
       const situacionRaw=line.substring(63,66).trim();
       const situacion=/^I\d{2}$/.test(situacionRaw)?situacionRaw:'';
-      // Campos 16-19: Riesgos Directos (posición 66 en adelante, 12 dígitos cada uno)
+      // Campos 16-19: riesgos directos (deuda propia). Campos 20-23: indirectos (deuda de otros que avala).
+      // 12 dígitos cada uno desde la posición 66, en miles de euros
       const imp=n=>{const s=line.substring(66+n*12,66+(n+1)*12);return s&&/^\d+$/.test(s.trim())?parseInt(s,10):0;};
-      const importes={dispuesto:imp(0),dispuestoVencido:imp(1),dispuestoDemora:imp(2),disponible:imp(3)};
+      const importes={dispuesto:imp(0),dispuestoVencido:imp(1),dispuestoDemora:imp(2),disponible:imp(3),
+        avalado:imp(4),avaladoVencido:imp(5),avaladoDemora:imp(6),avaladoDisponible:imp(7)};
       if(!result.titulares[titular])result.titulares[titular]={};
       if(!result.titulares[titular][periodo])result.titulares[titular][periodo]=[];
       result.titulares[titular][periodo].push({naturaleza,solidario,numPart,tipoProd,situacion,moneda,plazo,garReal,cobReal,garPers,cobPers,importes});
@@ -475,18 +488,22 @@ function render(data) {
     return;
   }
 
-  let totalDisp=0,totalDispo=0,totalVenc=0,nHipotecas=0,nPersonales=0,nTarjetas=0,nIncidencias=0;
+  let totalAval=0,totalAvalVenc=0,totalDisp=0,totalDispo=0,totalVenc=0,nHipotecas=0,nPersonales=0,nTarjetas=0,nIncidencias=0;
   const allDocs=new Set();
   const titStats={};
   for(const[titular,periodos]of Object.entries(data.titulares)){
     const pLast=Object.keys(periodos).sort().reverse()[0];
-    let tDisp=0,tDispo=0,tVenc=0,tHip=0,tPers=0,tTar=0;
+    let tDisp=0,tDispo=0,tVenc=0,tHip=0,tPers=0,tTar=0,tAval=0,tAvalVenc=0,soloAval=conDatosDe(periodos[pLast]);
     const sinR=estaLimpio(periodos[pLast]);
     const incid=incidenciasDe(periodos[pLast]);
-    const conDatos=(periodos[pLast]||[]).some(r=>r.importes);
+    const conDatos=conDatosDe(periodos[pLast]);
     for(const r of periodos[pLast]||[]){
       if(!r.importes)continue;
       const cls=clasificar(r);
+      // Lo avalado va aparte: nunca se suma a la deuda propia
+      tAval+=r.importes.avalado; tAvalVenc+=r.importes.avaladoVencido;
+      totalAval+=r.importes.avalado; totalAvalVenc+=r.importes.avaladoVencido;
+      if(cls.tipo!=='garante')soloAval=false;
       if(cls.tipo==='solidario')continue;
       const venc=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);
       tDisp+=r.importes.dispuesto||0; tDispo+=r.importes.disponible||0; tVenc+=venc;
@@ -497,7 +514,7 @@ function render(data) {
       else if(['personal','coche','garantia_real'].includes(cls.tipo)){nPersonales++;tPers++;}
       cls.docsPedir.forEach(d=>allDocs.add(d));
     }
-    titStats[titular]={disp:tDisp,dispo:tDispo,venc:tVenc,nHip:tHip,nPers:tPers,nTar:tTar,sinRiesgos:sinR,incid,conDatos};
+    titStats[titular]={disp:tDisp,dispo:tDispo,venc:tVenc,nHip:tHip,nPers:tPers,nTar:tTar,sinRiesgos:sinR,incid,conDatos,aval:tAval,avalVenc:tAvalVenc,soloAval};
   }
 
   let html='';
@@ -509,8 +526,7 @@ function render(data) {
   html+=`<div class="tit-summary-grid">`;
   for(const[titular,st]of Object.entries(titStats)){
     const nombre=getNombreByNIF(titular);
-    const sc=st.sinRiesgos?'g':st.venc>0?'r':'a';
-    const st2=st.sinRiesgos?'✓ Sin deudas':st.venc>0?'🚨 Con vencidos':st.conDatos?'⚠ Activo':'⚠ Revisar';
+    const [sc,st2]=estadoTitular(st);
     html+=`<div class="tit-summary-card">
       <div class="tsc-header">
         <div class="tsc-nif">${titular}</div>
@@ -529,12 +545,15 @@ function render(data) {
       html+=`<div class="tsc-kpi"><div class="tsc-kpi-icon">💰</div><div class="tsc-kpi-val a">${st.nPers}</div><div class="tsc-kpi-lbl">Préstamos</div></div>`;
       html+=`<div class="tsc-kpi"><div class="tsc-kpi-icon">💳</div><div class="tsc-kpi-val a">${st.nTar}</div><div class="tsc-kpi-lbl">Tarjetas</div></div>`;
     }
-    html+=`</div></div>`;
+    html+=`</div>`;
+    if(st.aval>0)html+=`<div style="padding:10px 16px;border-top:1px solid var(--border);font-size:12px;color:var(--text2)">🛡️ Avala <strong style="color:var(--text)">${fmt(st.aval)}</strong> de deuda de otros (no incluida en su deuda activa)${st.avalVenc>0?` · <strong style="color:var(--red)">${fmt(st.avalVenc)} vencidos</strong>`:''}</div>`;
+    html+=`</div>`;
   }
   html+=`</div>`;
 
   for(const[titular,st]of Object.entries(titStats))for(const c of st.incid)html+=`<div class="alert warn"><span class="alert-icon">⚠️</span><div><strong>${escapeHtml(titular)} — aviso del Banco de España</strong>${escapeHtml(txtIncidencia(c))}</div></div>`;
   if(totalVenc>0) html+=`<div class="alert err"><span class="alert-icon">🚨</span><div><strong>Importes vencidos — requiere acción inmediata</strong>Se detectan ${fmt(totalVenc)} en pagos vencidos o impagados. Solicitar aclaración antes de presentar a ningún banco.</div></div>`;
+  if(totalAval>0) html+=`<div class="alert ${totalAvalVenc>0?'err':'warn'}"><span class="alert-icon">🛡️</span><div><strong>Avala deuda de otras personas: ${fmt(totalAval)}${totalAvalVenc>0?` — con ${fmt(totalAvalVenc)} vencidos`:''}</strong>No es deuda propia, pero responde de ella si el titular principal no paga y el banco puede tenerlo en cuenta. Pedir el contrato y un justificante de que está al corriente.</div></div>`;
   if(nHipotecas>0) html+=`<div class="alert info"><span class="alert-icon">🏠</span><div><strong>${nHipotecas} hipoteca${nHipotecas>1?'s':''} detectada${nHipotecas>1?'s':''}</strong>Verificar si la mantiene (vivienda/inversión) o fue cancelada recientemente. En caso de cancelación, pedir nota simple y certificado del banco.</div></div>`;
   if(nTarjetas>0) html+=`<div class="alert warn"><span class="alert-icon">💳</span><div><strong>Tarjetas / líneas de crédito abiertas</strong>El dato del CIRBE puede estar desfasado respecto al saldo real. Solicitar extracto actualizado al cliente para justificar la situación actual antes de presentar la operación.</div></div>`;
   html+=`<div class="alert info" style="background:rgba(30,45,74,.3);border-color:var(--border);color:var(--text2)"><span class="alert-icon">ℹ️</span><div>El CIRBE es un informe <strong style="color:var(--text)">agregado</strong> — puede agrupar varios préstamos en una sola línea. La clasificación de producto es orientativa.</div></div>`;
@@ -544,12 +563,10 @@ function render(data) {
     const periods=Object.keys(periodos).sort();
     const pLast=[...periods].reverse()[0];
     const regsLast=periodos[pLast]||[];
-    const sinRiesgos=estaLimpio(regsLast);
-    const conDatos=regsLast.some(r=>r.importes);
     let totalTitDisp=0,totalTitVenc=0;
     for(const r of regsLast){if(!r.importes)continue;const _c=clasificar(r);if(_c.tipo==='solidario')continue;totalTitDisp+=r.importes.dispuesto||0;totalTitVenc+=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);}
-    const badgeClass=sinRiesgos?'tb-ok':totalTitVenc>0?'tb-err':'tb-warn';
-    const badgeText=sinRiesgos?'✓ Sin deudas':totalTitVenc>0?'🚨 Con vencidos':conDatos?'⚠ Activo':'⚠ Revisar';
+    const [color,badgeText]=estadoTitular(titStats[titular]);
+    const badgeClass={g:'tb-ok',r:'tb-err',a:'tb-warn'}[color];
     const titNom=getNombreByNIF(titular);
     html+=`<div class="titular-box"><div class="titular-header"><span class="titular-nif">${titular}</span>${titNom?`<span class="tit-nombre">${escapeHtml(titNom.toUpperCase())}</span>`:''}<span style="font-size:12px;color:var(--text2);font-family:var(--mono)">Datos a ${fmtPer(pLast)}</span>${totalTitDisp>0?`<span class="titular-total" style="color:${totalTitVenc>0?'var(--red)':'var(--amber)'}">${fmt(totalTitDisp)}</span>`:''}<span class="titular-badge ${badgeClass}">${badgeText}</span></div>`;
     if(periods.length>1){html+=`<div class="period-tabs">`;for(const p of [...periods].reverse())html+=`<div class="ptab${p===pLast?' active':''}" onclick="switchPeriod('${titular}','${p}')" data-t="${titular}" data-p="${p}">${fmtPer(p)}</div>`;html+=`</div>`;}
@@ -566,9 +583,10 @@ function render(data) {
           const venc=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);
           const disp=r.importes.dispuesto||0,dispo=r.importes.disponible||0,total=disp+dispo;
           const pct=total>0?Math.round(disp/total*100):0;
+          const aval=r.importes.avalado,avalVenc=r.importes.avaladoVencido,avalDispo=r.importes.avaladoDisponible;
           const showBar=dispo>0&&total>0;
           const barClass=pct>80?'danger':pct>50?'warn':'';
-          const xc=[venc>0||r.situacion?'has-incidencia':'',cls.cancelada?'posible-cancelada':''].filter(Boolean).join(' ');
+          const xc=[venc>0||avalVenc>0||r.situacion?'has-incidencia':'',cls.cancelada?'posible-cancelada':''].filter(Boolean).join(' ');
           const tags=[];
           if(r.garReal&&r.garReal!=='G19')tags.push(`<span class="tag blue">${GAR_REAL[r.garReal]||r.garReal}${r.cobReal?' · '+(COBERTURA[r.cobReal]||r.cobReal):''}</span>`);
           if(r.garPers)tags.push(`<span class="tag amber">${GAR_PERS[r.garPers]||r.garPers}${r.cobPers?' · '+(COBERTURA[r.cobPers]||r.cobPers):''}</span>`);
@@ -588,11 +606,15 @@ function render(data) {
                 ${dispo>0?`<div class="amt-block"><div class="amt-lbl">Disponible</div><div class="amt-val blue">${fmt(dispo)}</div></div>`:''}
                 ${dispo>0?`<div class="amt-block"><div class="amt-lbl">Límite</div><div class="amt-val">${fmt(total)}</div></div>`:''}
                 ${venc>0?`<div class="amt-block"><div class="amt-lbl">⚠ Vencido</div><div class="amt-val red">${fmt(venc)}</div></div>`:''}
-                ${disp===0&&dispo===0?`<div class="amt-block"><div class="amt-lbl">Importe</div><div class="amt-val muted">—</div></div>`:''}
+                ${aval>0?`<div class="amt-block"><div class="amt-lbl">Avalado</div><div class="amt-val amber">${fmt(aval)}</div></div>`:''}
+                ${avalDispo>0?`<div class="amt-block"><div class="amt-lbl">Avalado sin disponer</div><div class="amt-val blue">${fmt(avalDispo)}</div></div>`:''}
+                ${avalVenc>0?`<div class="amt-block"><div class="amt-lbl">⚠ Vencido</div><div class="amt-val red">${fmt(avalVenc)}</div></div>`:''}
+                ${disp===0&&dispo===0&&aval===0&&avalDispo===0?`<div class="amt-block"><div class="amt-lbl">Importe</div><div class="amt-val muted">—</div></div>`:''}
               </div>
             </div>
             ${showBar?`<div class="credit-bar-wrap"><div class="bar-labels"><span>Usado: ${fmt(disp)} (${pct}%)</span><span>Límite: ${fmt(total)}</span></div><div class="bar-track"><div class="bar-fill ${barClass}" style="width:${pct}%"></div></div></div>`:''}
             ${venc>0?`<div class="incid-banner"><span>🚨</span><div><strong>Impago / vencido: ${fmt(venc)}</strong> — Pedir explicación al cliente. ${r.situacion?SITUACION[r.situacion]+'.':''} Puede bloquear la aprobación bancaria.</div></div>`:''}
+            ${avalVenc>0?`<div class="incid-banner"><span>🚨</span><div><strong>La deuda que avala tiene ${fmt(avalVenc)} vencidos</strong> — El banco puede reclamárselos al cliente. Pedir explicación y justificantes. ${r.situacion?SITUACION[r.situacion]+'.':''}</div></div>`:''}
             ${cls.cancelada?`<div class="cancel-banner"><span>⚠️</span><div><strong>Posible ${cls.tipo==='hipoteca_cancelada'?'hipoteca':'préstamo'} cancelado/a</strong> — ${cls.tipo==='hipoteca_cancelada'?'Si el cliente vendió el inmueble, pedir nota simple del registro y certificado de cancelación del banco.':'Confirmar con el cliente si está cancelado y pedir certificado si es necesario.'}</div></div>`:''}
             ${tags.length?`<div class="prod-tags">${tags.join('')}</div>`:''}
           </div>`;
@@ -613,6 +635,7 @@ function render(data) {
   for(const[,periodos]of Object.entries(data.titulares)){const pL=Object.keys(periodos).sort().reverse()[0];for(const r of periodos[pL]||[]){if(r.importes&&clasificar(r).cancelada){hayCancel=true;break;}}}
   if(hayCancel){checkItems.push({text:'<strong>Nota simple del Registro de la Propiedad</strong> <span>— Para confirmar cancelación registral</span>',priority:'high'});checkItems.push({text:'<strong>Certificado de cancelación de hipoteca</strong> <span>— Emitido por el banco</span>',priority:'high'});}
   if(nPersonales>0)checkItems.push({text:'<strong>Contratos de préstamos personales / consumo</strong> <span>— Para cruzar importes con el CIRBE y confirmar cuotas</span>',priority:'med'});
+  if(totalAval>0)checkItems.push({text:'<strong>Contrato del préstamo avalado y justificante de que está al corriente</strong> <span>— Para acreditar que responde como avalista y que no hay impagos</span>',priority:'high'});
   if(nTarjetas>0)checkItems.push({text:'<strong>Extractos de tarjetas de crédito</strong> <span>— Límite actual y saldo. Valorar cancelación</span>',priority:'med'});
   checkItems.push({text:'<strong>Cruzar todos los importes del CIRBE con lo declarado por el cliente</strong> <span>— Cualquier diferencia debe tener explicación documentada</span>',priority:'med'});
   checkItems.push({text:'<strong>Confirmar si hay deudas de empresa mezcladas con personales</strong> <span>— Si es autónomo o socio, puede haber riesgo empresarial</span>',priority:'low'});
@@ -653,24 +676,30 @@ function copiarResumen(){
     if(estaLimpio(regs)){txt+=`  ✅ Sin deudas en CIRBE\n\n`;continue;}
     for(const c of incidenciasDe(regs))txt+=`  ⚠ AVISO BdE: ${txtIncidencia(c)}\n\n`;
     if(!regs.some(r=>r.importes))continue;
-    let totalTit=0;
+    let totalTit=0,totalAval=0;
     for(const r of regs){
       if(!r.importes)continue;
       const cls=clasificar(r);
       const venc=(r.importes.dispuestoVencido||0)+(r.importes.disponibleVencido||0);
       const disp=r.importes.dispuesto||0,dispo=r.importes.disponible||0;
-      totalTit+=disp;
+      const {avalado,avaladoVencido,avaladoDisponible}=r.importes;
+      totalTit+=disp;totalAval+=avalado;
       txt+=`  ${cls.icon} ${cls.nombre}`;
       if(cls.cancelada)txt+=` [POSIBLE CANCELADA]`;
-      txt+=`\n     Pendiente: ${fmt(disp)}`;
+      if(avalado>0||avaladoDisponible>0)txt+=`\n     Avalado (deuda de otros): ${fmt(avalado)}${avaladoDisponible>0?`  |  Sin disponer: ${fmt(avaladoDisponible)}`:''}`;
+      else txt+=`\n     Pendiente: ${fmt(disp)}`;
+      if((avalado>0||avaladoDisponible>0)&&disp>0)txt+=`  |  Pendiente propio: ${fmt(disp)}`;
       if(dispo>0)txt+=`  |  Disponible: ${fmt(dispo)}  |  Límite: ${fmt(disp+dispo)}`;
       txt+=`  |  Plazo CIRBE: ${PLAZO[r.plazo]||r.plazo}`;
       if(r.garReal!=='G19')txt+=`  |  ${GAR_REAL[r.garReal]||r.garReal}`;
       if(venc>0)txt+=`\n     ⚠ VENCIDO: ${fmt(venc)}`;
+      if(avaladoVencido>0)txt+=`\n     ⚠ VENCIDO EN LA DEUDA AVALADA: ${fmt(avaladoVencido)}`;
       if(r.situacion)txt+=`\n     ⚠ SITUACIÓN: ${SITUACION[r.situacion]||r.situacion}`;
       txt+=`\n     Pista: ${cls.pista}\n\n`;
     }
-    txt+=`  TOTAL TITULAR: ${fmt(totalTit)}\n\n`;
+    txt+=`  TOTAL TITULAR: ${fmt(totalTit)}\n`;
+    if(totalAval>0)txt+=`  TOTAL AVALADO (no es deuda propia): ${fmt(totalAval)}\n`;
+    txt+='\n';
   }
   // Intenta clipboard API (puede estar bloqueada en iframes de Bitrix24)
   function mostrarModal(t){
